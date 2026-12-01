@@ -5,7 +5,14 @@ import re
 from typing import Any
 
 from .pdf_parser import PAIR_TIMES_DISPLAY, split_teacher_names
-from .replacement_service import _pair_number, _replacement_lesson, apply_replacements
+from .replacement_service import (
+    Practice,
+    Replacement,
+    RoomMove,
+    _pair_number,
+    _replacement_lesson,
+    apply_replacements,
+)
 from .schedule_service import (
     WEEKDAYS_BY_NUMBER,
     ScheduleRepository,
@@ -59,11 +66,12 @@ def schedule_for_teacher(
     teacher: str,
     target_date: dt.date,
     numerator_week_start: dt.date,
-    replacements_by_group: dict[str, list[dict[str, str]]] | None = None,
+    replacements_by_group: dict[str, list[Replacement]] | None = None,
 ) -> dict[str, Any]:
     schedules = schedules.snapshot()
     active: list[dict[str, Any]] = []
     changes: list[dict[str, Any]] = []
+    practice_groups: list[str] = []
     for group in schedules.groups():
         base = schedules.schedule_for(group, target_date, numerator_week_start)
         replacements = (replacements_by_group or {}).get(group, [])
@@ -72,7 +80,12 @@ def schedule_for_teacher(
             for lesson in base["pairs"]
             if has_teacher(str(lesson.get("teacher", "")), teacher)
         }
-        for replacement in replacements:
+        if any(isinstance(row, Practice) for row in replacements):
+            if relevant_pairs:
+                practice_groups.append(group)
+            continue
+        table_rows = [row for row in replacements if isinstance(row, dict)]
+        for replacement in table_rows:
             pair = _pair_number(replacement.get("pair", ""))
             if pair is not None and any(
                 has_teacher(_replacement_lesson(replacement.get(field, ""))[0], teacher)
@@ -82,12 +95,21 @@ def schedule_for_teacher(
         if not relevant_pairs:
             continue
         # Keep every row of a relevant pair so its real conflicts still surface.
-        replacements = [
+        table_rows = [
             row
-            for row in replacements
+            for row in table_rows
             if _pair_number(row.get("pair", "")) in relevant_pairs
         ]
-        final = apply_replacements(base, replacements) if replacements else base
+        room_moves = [
+            row
+            for row in replacements
+            if isinstance(row, RoomMove) and row.pair in relevant_pairs
+        ]
+        final = (
+            apply_replacements(base, [*table_rows, *room_moves])
+            if table_rows or room_moves
+            else base
+        )
         final_by_pair = {int(lesson["pair"]): lesson for lesson in final["pairs"]}
         removed_pairs: set[int] = set()
         for lesson in final["pairs"]:
@@ -118,7 +140,7 @@ def schedule_for_teacher(
                     }
                 )
                 removed_pairs.add(pair)
-        for replacement in replacements:
+        for replacement in table_rows:
             pair = _pair_number(replacement.get("pair", ""))
             if pair is None or pair in removed_pairs:
                 continue
@@ -149,4 +171,5 @@ def schedule_for_teacher(
         "week_type": week_type_for_date(target_date, numerator_week_start),
         "pairs": active,
         "changes": changes,
+        "practice_groups": practice_groups,
     }

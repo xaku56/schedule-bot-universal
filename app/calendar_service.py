@@ -60,7 +60,12 @@ def calendar_events(
             continue
         pair = int(lesson["pair"])
         group = str(lesson.get("group", schedule.get("group", "")))
-        identity = json.dumps([target_type, name, date.isoformat(), pair, group])
+        practice = lesson.get("status") == "practice"
+        subgroup = str(lesson.get("subgroup", ""))
+        identity_fields = [target_type, name, date.isoformat(), pair, group]
+        if practice and subgroup:
+            identity_fields.append(subgroup)
+        identity = json.dumps(identity_fields)
         uid = hashlib.sha256(identity.encode()).hexdigest() + "@schedule-bot"
         start, end = PAIR_TIMES_DISPLAY[pair].split("-")
 
@@ -70,34 +75,39 @@ def calendar_events(
             return local.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
         subject = str(lesson.get("subject") or lesson.get("raw") or "Пара")
+        if practice and subgroup:
+            subject += f" · {subgroup}-я подгруппа"
         summary = f"{pair}. {subject}"
         if target_type == "teacher":
             summary += f" · {group.upper()}"
-        description = (
-            f"Группа: {group.upper()}\n"
-            f"Преподаватель: {correct_teacher_name(str(lesson.get('teacher', '')))}"
-        )
+        description = f"Группа: {group.upper()}"
+        if not practice:
+            teacher = correct_teacher_name(str(lesson.get("teacher", "")))
+            description += f"\nПреподаватель: {teacher}"
         if lesson.get("status") in {"replaced", "replacement_only"}:
             description += "\nС учётом замены"
         if lesson.get("parse_warning"):
             description += (
                 "\nПроверьте исходное расписание: есть предупреждение разбора"
             )
-        events.append(
-            {
-                "uid": uid,
-                "start": utc_time(start),
-                "end": utc_time(end),
-                "summary": summary,
-                "description": description,
-                "location": str(lesson.get("room", "")),
-                "status": "CONFIRMED",
-            }
-        )
+        event = {
+            "uid": uid,
+            "start": utc_time(start),
+            "end": utc_time(end),
+            "summary": summary,
+            "description": description,
+            "location": str(lesson.get("room", "")),
+            "status": "CONFIRMED",
+        }
+        if practice:
+            event["short_summary"] = subject
+        events.append(event)
     return events
 
 
 def _short_title(event: dict[str, str], name: str, target_type: str) -> str:
+    if "short_summary" in event:
+        return event["short_summary"]
     teacher = (
         name
         if target_type == "teacher"

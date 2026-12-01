@@ -8,8 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.autopost import AutopostService
+from app.replacement_service import parse_replacements_all
 from app.storage import Storage
 from app.yandex_disk import file_fingerprint
+from tests.test_documents import docx
 
 
 class FakeSchedules:
@@ -215,6 +217,78 @@ class AutopostTests(unittest.TestCase):
             self.assertEqual(sender.messages, [])
             self.assertTrue(
                 storage.autopost_fingerprint(1, 0, "11 ис", date_key).startswith(
+                    "schedule:"
+                )
+            )
+
+    def test_practice_is_sent_even_when_the_replacement_file_was_already_sent(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            storage = Storage(Path(directory))
+            storage.set_binding(1, 0, "11 ис")
+            storage.set_autopost(1, 0, True)
+            replacements = FakeReplacements()
+            replacements.by_group = parse_replacements_all(
+                docx(paragraphs=["УП 11ис (I,II,III) в 106 каб."])
+            )
+            storage.mark_autopost(
+                1,
+                0,
+                "11 ис",
+                "2026-09-02",
+                "replacement:" + file_fingerprint(replacements.item),
+            )
+            sender = FakeSender()
+            service = AutopostService(
+                SimpleNamespace(numerator_week_start=dt.date(2026, 8, 31)),
+                storage,
+                FakeSchedules(),
+                replacements,
+                sender,
+                lambda: None,
+            )
+            now = dt.datetime(2026, 9, 1, 12, tzinfo=dt.timezone.utc)
+
+            service.run(now)
+            service.run(now)
+
+            self.assertEqual(len(sender.messages), 1)
+            self.assertIn("Учебная практика · каб. 106", sender.messages[0])
+
+    def test_move_without_a_lesson_does_not_resend_an_already_sent_schedule(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            storage = Storage(Path(directory))
+            storage.set_binding(1, 0, "11 ис")
+            storage.set_autopost(1, 0, True)
+            replacements = FakeReplacements()
+            replacements.by_group = parse_replacements_all(
+                docx(paragraphs=["VII 11ис из 408 каб. в 405 каб."])
+            )
+            storage.mark_autopost(
+                1,
+                0,
+                "11 ис",
+                "2026-09-02",
+                "replacement:" + file_fingerprint(replacements.item),
+            )
+            sender = FakeSender()
+            service = AutopostService(
+                SimpleNamespace(numerator_week_start=dt.date(2026, 8, 31)),
+                storage,
+                FakeSchedules(),
+                replacements,
+                sender,
+                lambda: None,
+            )
+
+            service.run(dt.datetime(2026, 9, 1, 12, tzinfo=dt.timezone.utc))
+
+            self.assertEqual(sender.messages, [])
+            self.assertTrue(
+                storage.autopost_fingerprint(1, 0, "11 ис", "2026-09-02").startswith(
                     "schedule:"
                 )
             )

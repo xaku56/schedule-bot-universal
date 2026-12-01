@@ -9,7 +9,7 @@ from typing import Any
 
 from .config import Config
 from .logging_config import safe_traceback
-from .replacement_service import ReplacementRepository
+from .replacement_service import Replacement, ReplacementRepository
 from .schedule_calculator import schedule_for_target
 from .schedule_formatter import format_schedule, format_teacher_schedule
 from .schedule_service import ScheduleRepository
@@ -67,7 +67,7 @@ class AutopostService:
         )
         legacy_fingerprint = "replacement:" + file_fingerprint(replacement_item)
         snapshot = self.schedules.snapshot()
-        messages: dict[tuple[str, str], str | None] = {}
+        messages: dict[tuple[str, str], tuple[str, bool] | None] = {}
         for binding in bindings:
             kind, name = binding["target_type"], binding["target_name"]
             key = (kind, name)
@@ -81,24 +81,27 @@ class AutopostService:
                         self.config.numerator_week_start,
                         replacements_by_group,
                     )
-                    messages[key] = (
+                    message = (
                         format_teacher_schedule(schedule)
                         if kind == "teacher"
                         else format_schedule(schedule)
                     )
+                    messages[key] = (message, bool(schedule.get("footer_changed")))
                 except Exception:
                     logger.exception(
                         "Autopost calculation failed for %s %s", kind, name
                     )
                     messages[key] = None
-            message = messages[key]
-            if message is not None:
+            result = messages[key]
+            if result is not None:
+                message, footer_changed = result
                 self._send_binding(
                     binding,
                     target_date,
                     message,
                     replacements_by_group.get(name, []),
                     legacy_fingerprint,
+                    footer_changed=footer_changed,
                 )
 
     def _send_binding(
@@ -106,8 +109,10 @@ class AutopostService:
         binding: Any,
         target_date: dt.date,
         message: str,
-        group_replacements: list[dict[str, str]],
+        group_replacements: list[Replacement],
         legacy_fingerprint: str,
+        *,
+        footer_changed: bool,
     ) -> None:
         chat_id = int(binding["chat_id"])
         thread_id = int(binding["thread_id"])
@@ -115,12 +120,14 @@ class AutopostService:
         name = str(binding["target_name"])
         try:
             fingerprint = _schedule_fingerprint(message)
+            table_rows = [row for row in group_replacements if isinstance(row, dict)]
+            # Legacy fingerprints did not account for practice or room moves.
             old_fingerprints = (
                 {
-                    _legacy_group_fingerprint(group_replacements),
+                    _legacy_group_fingerprint(table_rows),
                     legacy_fingerprint,
                 }
-                if target_type == "group"
+                if target_type == "group" and not footer_changed
                 else set()
             )
             date_key = target_date.isoformat()

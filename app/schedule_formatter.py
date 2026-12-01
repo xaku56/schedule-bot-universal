@@ -5,6 +5,7 @@ import html
 from typing import Any
 
 from .pdf_parser import PAIR_TIMES_DISPLAY
+from .replacement_service import PRACTICE_SUBJECT, ROMAN_PAIRS
 from .teacher_schedule import format_teacher_name
 
 WEEKDAY_ACCUSATIVE = {
@@ -31,6 +32,7 @@ MONTHS = [
     "ноября",
     "декабря",
 ]
+_ROMAN_LABELS = {number: label for label, number in ROMAN_PAIRS.items()}
 
 
 def _lesson_detail(lesson: dict[str, Any]) -> str:
@@ -52,6 +54,34 @@ def _lesson_detail(lesson: dict[str, Any]) -> str:
     return detail
 
 
+def _practice_lines(lessons: list[dict[str, Any]]) -> list[str]:
+    pairs_by_slot: dict[tuple[str, str], set[int]] = {}
+    for lesson in lessons:
+        slot = (lesson["subgroup"], lesson["room"])
+        pairs_by_slot.setdefault(slot, set()).add(lesson["pair"])
+
+    rooms = {room for _, room in pairs_by_slot}
+    shared_room = rooms.pop() if len(rooms) == 1 else ""
+    heading = PRACTICE_SUBJECT
+    if shared_room:
+        heading += f" · каб. {html.escape(shared_room)}"
+    lines = ["", f"<b>{heading}</b>"]
+    for (subgroup, room), pairs in sorted(
+        pairs_by_slot.items(), key=lambda item: int(item[0][0] or 0)
+    ):
+        numbers = sorted(pairs)
+        labels = [_ROMAN_LABELS[number] for number in numbers]
+        if len(labels) > 1 and numbers[-1] - numbers[0] + 1 == len(labels):
+            labels = [f"{labels[0]}–{labels[-1]}"]
+        line = ", ".join(labels) + (" пара" if len(pairs) == 1 else " пары")
+        if subgroup:
+            line = f"{subgroup}-я подгруппа — {line}"
+        if not shared_room:
+            line += f" · каб. {html.escape(room)}"
+        lines.append(line)
+    return lines
+
+
 def format_schedule(schedule: dict[str, Any], note: str | None = None) -> str:
     target_date = dt.date.fromisoformat(schedule["date"])
     weekday = WEEKDAY_ACCUSATIVE.get(schedule["weekday"], schedule["weekday"])
@@ -59,13 +89,21 @@ def format_schedule(schedule: dict[str, Any], note: str | None = None) -> str:
         f"<b>Расписание на {html.escape(weekday)} {target_date.day} {MONTHS[target_date.month]}</b>",
         f"Группа: <b>{html.escape(str(schedule['group']).upper())}</b> · {html.escape(schedule['week_type'])}",
     ]
-    if not schedule["pairs"]:
+    lessons = schedule["pairs"]
+    if not lessons:
         lines.extend(["", "Пар нет"])
-    for lesson in schedule["pairs"]:
-        pair = int(lesson["pair"])
-        lines.extend(
-            ["", f"<b>{pair}) {PAIR_TIMES_DISPLAY[pair]}</b>", _lesson_detail(lesson)]
-        )
+    elif lessons[0].get("status") == "practice":
+        lines.extend(_practice_lines(lessons))
+    else:
+        for lesson in lessons:
+            pair = int(lesson["pair"])
+            lines.extend(
+                [
+                    "",
+                    f"<b>{pair}) {PAIR_TIMES_DISPLAY[pair]}</b>",
+                    _lesson_detail(lesson),
+                ]
+            )
     if note:
         lines.extend(["", html.escape(note)])
     return "\n".join(lines)
@@ -135,6 +173,12 @@ def format_teacher_schedule(schedule: dict[str, Any], note: str | None = None) -
                 "ОТМЕНА" if lesson["status"] == "cancelled" else "ЗАМЕНА ПРЕПОДАВАТЕЛЯ"
             )
             lines.append(f"{pair}) {_teacher_detail(lesson)} / <b>{status}</b>")
+    if schedule.get("practice_groups"):
+        groups = ", ".join(
+            html.escape(group.replace(" ", "").upper())
+            for group in schedule["practice_groups"]
+        )
+        lines.extend(["", f"Учебная практика у групп: {groups}"])
     if note:
         lines.extend(["", html.escape(note)])
     return "\n".join(lines)

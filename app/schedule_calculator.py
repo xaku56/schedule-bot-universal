@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from .replacement_service import apply_replacements
+from .replacement_service import Replacement, apply_replacements
 from .schedule_service import ScheduleRepository, ScheduleSnapshot
 from .teacher_schedule import schedule_for_teacher
 
@@ -14,7 +14,7 @@ def schedule_for_target(
     name: str,
     date: dt.date,
     numerator_week_start: dt.date,
-    replacements: dict[str, list[dict[str, str]]] | None = None,
+    replacements: dict[str, list[Replacement]] | None = None,
 ) -> dict[str, Any]:
     if target_type == "teacher":
         return schedule_for_teacher(

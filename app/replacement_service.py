@@ -8,6 +8,8 @@ import re
 import threading
 import zipfile
 from collections import OrderedDict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from defusedxml import ElementTree as ET
@@ -16,11 +18,46 @@ from .pdf_parser import PAIR_TIMES_DISPLAY, normalize_group, split_teacher_names
 from .yandex_disk import download_public_file, file_fingerprint, list_public_files
 
 W_NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+_WORD_TAG = f"{{{W_NS['w']}}}"
 ROMAN_PAIRS = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7}
+PRACTICE_SUBJECT = "Учебная практика"
 MAX_DOCX_ENTRIES = 2048
 MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_DOCUMENT_XML_BYTES = 20 * 1024 * 1024
 logger = logging.getLogger(__name__)
+
+_GROUP = r"\d{2}\s*[а-яё]+"
+_ROOM = r"\d{1,4}(?:\s*[а-яёa-z])?"
+_PRACTICE_LINE = re.compile(
+    rf"УП\s+(?P<group>{_GROUP})\s*(?P<slots>.+?)\s+в\s*(?P<room>{_ROOM})"
+    r"(?:\s*каб\.?)?",
+    re.IGNORECASE,
+)
+_PRACTICE_SLOT = re.compile(
+    r"(?:(?P<subgroup>[1-9]\d?)\s*подгруппа\s*)?\((?P<pairs>[^()]+)\)",
+    re.IGNORECASE,
+)
+_ROOM_MOVE_LINE = re.compile(
+    rf"(?P<pair>[IVX]+|[1-7])\s+(?P<group>{_GROUP})\s+из\s+"
+    rf"{_ROOM}(?:\s*каб\.?)?\s+(?:в\s+)?(?P<room>{_ROOM})(?:\s*каб\.?)?",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class Practice:
+    pairs: tuple[int, ...]
+    room: str
+    subgroup: str = ""
+
+
+@dataclass(frozen=True)
+class RoomMove:
+    pair: int
+    room: str
+
+
+Replacement = dict[str, str] | Practice | RoomMove
 
 
 def _node_text(node: ET.Element) -> str:
@@ -29,6 +66,34 @@ def _node_text(node: ET.Element) -> str:
         "".join(item.text or "" for item in paragraph.findall(".//w:t", W_NS)).strip()
         for paragraph in paragraphs
     ).strip()
+
+
+def _footer_lines(
+    root: ET.Element, replacement_tables: set[ET.Element]
+) -> Iterator[str]:
+    body = root.find("w:body", W_NS)
+    if body is None:
+        return
+    children = list(body)
+    last_table = max(
+        (index for index, node in enumerate(children) if node in replacement_tables),
+        default=-1,
+    )
+    text_tag = f"{_WORD_TAG}t"
+    separators = {
+        f"{_WORD_TAG}br": "\n",
+        f"{_WORD_TAG}cr": "\n",
+        f"{_WORD_TAG}tab": " ",
+    }
+    for node in children[last_table + 1 :]:
+        if node.tag == f"{_WORD_TAG}p":
+            text = "".join(
+                (token.text or "")
+                if token.tag == text_tag
+                else separators.get(token.tag, "")
+                for token in node.iter()
+            )
+            yield from (line.strip() for line in text.splitlines())
 
 
 def _docx_root(content: bytes) -> ET.Element:
@@ -51,9 +116,10 @@ def _docx_root(content: bytes) -> ET.Element:
     return ET.fromstring(xml_content)
 
 
-def parse_replacements_all(content: bytes) -> dict[str, list[dict[str, str]]]:
+def parse_replacements_all(content: bytes) -> dict[str, list[Replacement]]:
     root = _docx_root(content)
-    result: dict[str, list[dict[str, str]]] = {}
+    result: dict[str, list[Replacement]] = {}
+    replacement_tables: set[ET.Element] = set()
     for table in root.findall(".//w:tbl", W_NS):
         for row in table.findall("./w:tr", W_NS):
             cells = [_node_text(cell) for cell in row.findall("./w:tc", W_NS)]
@@ -65,6 +131,7 @@ def parse_replacements_all(content: bytes) -> dict[str, list[dict[str, str]]]:
             normalized_group = normalize_group(group)
             if not re.match(r"^\d{2}\s*[а-яё]", normalized_group, flags=re.IGNORECASE):
                 continue
+            replacement_tables.add(table)
             result.setdefault(normalized_group, []).append(
                 {
                     "pair": pair,
@@ -74,7 +141,45 @@ def parse_replacements_all(content: bytes) -> dict[str, list[dict[str, str]]]:
                     "room": room,
                 }
             )
+    for line in _footer_lines(root, replacement_tables):
+        if match := _PRACTICE_LINE.fullmatch(line):
+            group = normalize_group(match["group"])
+            practice = _parse_practice_slots(
+                match["slots"], _room_number(match["room"])
+            )
+            if practice:
+                result.setdefault(group, []).extend(practice)
+        elif match := _ROOM_MOVE_LINE.fullmatch(line):
+            pair = _pair_number(match["pair"])
+            if pair is not None:
+                group = normalize_group(match["group"])
+                result.setdefault(group, []).append(
+                    RoomMove(pair, _room_number(match["room"]))
+                )
     return result
+
+
+def _room_number(value: str) -> str:
+    return "".join(value.lower().split())
+
+
+def _parse_practice_slots(value: str, room: str) -> list[Practice]:
+    practice = []
+    for slot in re.split(r"(?<=\))\s*[,;]\s*", value):
+        match = _PRACTICE_SLOT.fullmatch(slot.strip())
+        if match is None:
+            return []
+        pairs = set()
+        for token in re.split(r"[,;]", match["pairs"]):
+            token = token.strip()
+            pair = (
+                _pair_number(token) if re.fullmatch(r"[IVXivx]+|[1-7]", token) else None
+            )
+            if pair is None:
+                return []
+            pairs.add(pair)
+        practice.append(Practice(tuple(sorted(pairs)), room, match["subgroup"] or ""))
+    return practice
 
 
 def _pair_number(value: str) -> int | None:
@@ -126,10 +231,42 @@ def _replacements_by_pair(
 
 
 def apply_replacements(
-    schedule: dict[str, Any], replacements: list[dict[str, str]]
+    schedule: dict[str, Any], replacements: Sequence[Replacement]
 ) -> dict[str, Any]:
     result = copy.deepcopy(schedule)
-    by_pair = _replacements_by_pair(replacements, str(schedule.get("group", "?")))
+    group = str(schedule.get("group", "?"))
+    result["replacements_count"] = len(replacements)
+    if replacements:
+        result["source"] = "pdf+docx"
+
+    practice: dict[tuple[int, str], str] = {}
+    for row in replacements:
+        if not isinstance(row, Practice):
+            continue
+        for pair in row.pairs:
+            if practice.setdefault((pair, row.subgroup), row.room) != row.room:
+                raise ValueError(
+                    f"В файле замен указаны разные кабинеты для УП "
+                    f"(группа {group}, пара {pair})."
+                )
+    if practice:
+        result["footer_changed"] = True
+        result["pairs"] = [
+            {
+                "pair": pair,
+                "time": PAIR_TIMES_DISPLAY[pair],
+                "teacher": "",
+                "subject": PRACTICE_SUBJECT,
+                "room": room,
+                "status": "practice",
+                "subgroup": subgroup,
+            }
+            for (pair, subgroup), room in sorted(practice.items())
+        ]
+        return result
+
+    table_rows = [row for row in replacements if isinstance(row, dict)]
+    by_pair = _replacements_by_pair(table_rows, group)
     found: set[int] = set()
     for lesson in result["pairs"]:
         pair = int(lesson["pair"])
@@ -171,10 +308,17 @@ def apply_replacements(
                 "replacement": replacement,
             }
         )
+    rooms = {row.pair: row.room for row in replacements if isinstance(row, RoomMove)}
+    for lesson in result["pairs"]:
+        pair = int(lesson["pair"])
+        if (
+            pair in rooms
+            and lesson.get("status") != "cancelled"
+            and lesson.get("room") != rooms[pair]
+        ):
+            lesson["room"] = rooms[pair]
+            result["footer_changed"] = True
     result["pairs"].sort(key=lambda item: int(item["pair"]))
-    result["replacements_count"] = len(replacements)
-    if replacements:
-        result["source"] = "pdf+docx"
     return result
 
 
@@ -184,7 +328,7 @@ class ReplacementRepository:
         self._files: list[dict[str, Any]] = []
         self._listed_at: dt.datetime | None = None
         self._documents: OrderedDict[str, bytes] = OrderedDict()
-        self._parsed_documents: OrderedDict[str, dict[str, list[dict[str, str]]]] = (
+        self._parsed_documents: OrderedDict[str, dict[str, list[Replacement]]] = (
             OrderedDict()
         )
         self._cache_size = max(cache_size, 1)
@@ -238,7 +382,7 @@ class ReplacementRepository:
 
     def replacements_for_item(
         self, item: dict[str, Any]
-    ) -> dict[str, list[dict[str, str]]]:
+    ) -> dict[str, list[Replacement]]:
         fingerprint = file_fingerprint(item)
         with self._lock:
             existing = self._parsed_documents.get(fingerprint)
@@ -269,6 +413,8 @@ class ReplacementRepository:
                 continue
             for rows in groups.values():
                 for row in rows:
+                    if not isinstance(row, dict):
+                        continue
                     for field in ("from", "to"):
                         teacher, _ = _replacement_lesson(row[field])
                         if teacher:
