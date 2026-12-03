@@ -15,7 +15,6 @@ from app.replacement_service import ReplacementRepository
 from app.schedule_service import ScheduleRepository
 from app.storage import Storage
 from app.telegram_api import TelegramAPIError
-
 from tests.test_calendar import config
 
 SAMPLE_HTML = """
@@ -116,7 +115,9 @@ class AnnouncementTests(unittest.TestCase):
         self.assertIsNotNone(parsed)
         assert parsed is not None
         self.assertEqual(parsed.title, "День открытых дверей")
-        self.assertIn("Приглашаем абитуриентов и родителей 15 мая в 11:00.", parsed.body)
+        self.assertIn(
+            "Приглашаем абитуриентов и родителей 15 мая в 11:00.", parsed.body
+        )
         self.assertIn(
             "странице приёмной комиссии (https://sask64.gosuslugi.ru/abiturientam)",
             parsed.body,
@@ -179,7 +180,9 @@ class AnnouncementTests(unittest.TestCase):
             service.run_announcements()
             self.assertIsNone(storage.get_announcement())
 
-    def test_autopost_announcements_disables_after_repeated_delivery_error(self) -> None:
+    def test_autopost_announcements_disables_after_repeated_delivery_error(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = config(tmp)
             storage = Storage(Path(tmp))

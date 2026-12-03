@@ -122,7 +122,9 @@ class _BreakingNewsParser(HTMLParser):
             if tag == "br":
                 self._modal_body_parts.append("\n")
             elif tag in {"p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6"}:
-                if self._modal_body_parts and not self._modal_body_parts[-1].endswith("\n"):
+                if self._modal_body_parts and not self._modal_body_parts[-1].endswith(
+                    "\n"
+                ):
                     self._modal_body_parts.append("\n")
             elif tag == "a" and not self._in_body_link:
                 self._in_body_link = True
@@ -152,7 +154,16 @@ class _BreakingNewsParser(HTMLParser):
             self._link_href = ""
             self._link_parts = []
 
-        if self._in_modal_body and tag in {"p", "li", "h1", "h2", "h3", "h4", "h5", "h6"}:
+        if self._in_modal_body and tag in {
+            "p",
+            "li",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+        }:
             self._modal_body_parts.append("\n\n" if tag == "p" else "\n")
 
         if self._in_modal_title and self._depth == self._modal_title_depth:
