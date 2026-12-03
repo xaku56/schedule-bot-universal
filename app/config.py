@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .announcement_service import DEFAULT_ANNOUNCEMENT_URL, DEFAULT_IGNORED_TITLES
+
 DEFAULT_SCHEDULE_URL = "https://disk.yandex.ru/d/tF4sAFicQhzBdA"
 DEFAULT_REPLACEMENTS_URL = "https://disk.yandex.ru/d/F_GFm6_Qi9GYAQ"
 
@@ -71,6 +73,8 @@ class Config:
     telegram_queue_size: int = 1000
     calendar_public_url: str = ""
     calendar_port: int = 8765
+    announcement_url: str = DEFAULT_ANNOUNCEMENT_URL
+    announcement_ignored_titles: tuple[str, ...] = DEFAULT_IGNORED_TITLES
 
     @classmethod
     def from_env(cls) -> Config:
@@ -91,6 +95,14 @@ class Config:
         calendar_port = int(os.getenv("CALENDAR_PORT", "8765"))
         if not 1 <= calendar_port <= 65535:
             raise ValueError("CALENDAR_PORT must be between 1 and 65535")
+        raw_ignored_titles = os.getenv("ANNOUNCEMENT_IGNORED_TITLES")
+        announcement_ignored_titles = (
+            DEFAULT_IGNORED_TITLES
+            if raw_ignored_titles is None
+            else tuple(
+                item.strip() for item in raw_ignored_titles.split(",") if item.strip()
+            )
+        )
         return cls(
             token=token,
             schedule_url=os.getenv("SCHEDULE_YANDEX_URL", DEFAULT_SCHEDULE_URL).strip(),
@@ -119,4 +131,8 @@ class Config:
             telegram_queue_size=max(
                 100, min(int(os.getenv("TELEGRAM_QUEUE_SIZE", "1000")), 10000)
             ),
+            announcement_url=os.getenv(
+                "ANNOUNCEMENT_URL", DEFAULT_ANNOUNCEMENT_URL
+            ).strip(),
+            announcement_ignored_titles=announcement_ignored_titles,
         )

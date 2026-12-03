@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .announcement_service import Announcement
+
 logger = logging.getLogger(__name__)
 
 
@@ -79,6 +81,21 @@ class Storage:
                     sequence INTEGER NOT NULL,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY(target_type, target_name, target_date)
+                );
+                CREATE TABLE IF NOT EXISTS site_announcement (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    url TEXT NOT NULL DEFAULT '',
+                    fingerprint TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS sent_announcements (
+                    chat_id INTEGER NOT NULL,
+                    thread_id INTEGER NOT NULL DEFAULT 0,
+                    fingerprint TEXT NOT NULL,
+                    sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (chat_id, thread_id)
                 );
                 """
             )
@@ -476,3 +493,65 @@ class Storage:
                 (cutoff,),
             )
             return cursor.rowcount
+
+    def get_announcement(self) -> Announcement | None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT title, body, url FROM site_announcement WHERE id=1"
+            ).fetchone()
+            if row is None:
+                return None
+            return Announcement(
+                title=str(row["title"]),
+                body=str(row["body"]),
+                url=str(row["url"]),
+            )
+
+    def set_announcement(self, announcement: Announcement | None) -> None:
+        with self.connect() as db:
+            if announcement is None:
+                db.execute("DELETE FROM site_announcement WHERE id=1")
+                return
+            db.execute(
+                """
+                INSERT INTO site_announcement(id, title, body, url, fingerprint)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title,
+                    body=excluded.body,
+                    url=excluded.url,
+                    fingerprint=excluded.fingerprint,
+                    updated_at=CURRENT_TIMESTAMP
+                """,
+                (
+                    announcement.title,
+                    announcement.body,
+                    announcement.url,
+                    announcement.fingerprint,
+                ),
+            )
+
+    def announcement_fingerprint(
+        self, chat_id: int, thread_id: int | None
+    ) -> str | None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT fingerprint FROM sent_announcements WHERE chat_id=? AND thread_id=?",
+                (chat_id, thread_id or 0),
+            ).fetchone()
+            return str(row[0]) if row else None
+
+    def mark_announcement_sent(
+        self, chat_id: int, thread_id: int | None, fingerprint: str
+    ) -> None:
+        with self.connect() as db:
+            db.execute(
+                """
+                INSERT INTO sent_announcements(chat_id, thread_id, fingerprint)
+                VALUES (?, ?, ?)
+                ON CONFLICT(chat_id, thread_id) DO UPDATE SET
+                    fingerprint=excluded.fingerprint,
+                    sent_at=CURRENT_TIMESTAMP
+                """,
+                (chat_id, thread_id or 0, fingerprint),
+            )

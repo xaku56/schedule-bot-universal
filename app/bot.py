@@ -14,6 +14,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .announcement_service import AnnouncementRepository
 from .autopost import AutopostService
 from .calendar_service import CalendarService
 from .command_guard import CommandGuard
@@ -51,6 +52,10 @@ class Bot:
         self.storage = Storage(config.data_dir)
         self.schedules = ScheduleRepository(self.storage, config.schedule_url)
         self.replacements = ReplacementRepository(config.replacements_url)
+        self.announcements = AnnouncementRepository(
+            config.announcement_url,
+            ignored_titles=config.announcement_ignored_titles,
+        )
         self.telegram = TelegramAPI(config.token)
         self.sender = TelegramSendQueue(
             self.telegram,
@@ -98,6 +103,7 @@ class Bot:
             replacements=self.replacements,
             sender=self.sender,
             validate_semester=self._validate_semester_config,
+            announcements=self.announcements,
         )
         self.calendar = CalendarService(
             config,
@@ -253,6 +259,10 @@ class Bot:
             self.autopost.run(now)
         except Exception:
             logger.exception("Autopost background task failed")
+        try:
+            self.autopost.run_announcements(send=True)
+        except Exception:
+            logger.exception("Announcement autopost background task failed")
 
     def _maybe_autopost(self, now: dt.datetime, now_ts: float) -> None:
         if not self.config.autopost_enabled:

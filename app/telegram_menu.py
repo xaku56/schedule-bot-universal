@@ -8,6 +8,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .announcement_service import Announcement, format_announcement
 from .schedule_service import parse_flexible_date
 from .teacher_schedule import teacher_key
 
@@ -109,6 +110,10 @@ class TelegramMenu:
             text += "\n"
         if session.chat_id < 0:
             text += "Выбор и автоотправка общие для этого чата или темы.\n"
+        if isinstance(
+            announcement := self.handlers.storage.get_announcement(), Announcement
+        ):
+            text += "\n" + format_announcement(announcement, html_format=True) + "\n"
         if notice:
             text += "\n" + notice
         self._render(

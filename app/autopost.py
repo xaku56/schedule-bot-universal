@@ -7,6 +7,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from .announcement_service import AnnouncementRepository, format_announcement
 from .config import Config
 from .logging_config import safe_traceback
 from .replacement_service import Replacement, ReplacementRepository
@@ -41,6 +42,7 @@ class AutopostService:
         replacements: ReplacementRepository,
         sender: TelegramSendQueue,
         validate_semester: Callable[[], None],
+        announcements: AnnouncementRepository | None = None,
     ) -> None:
         self.config = config
         self.storage = storage
@@ -48,6 +50,7 @@ class AutopostService:
         self.replacements = replacements
         self.sender = sender
         self.validate_semester = validate_semester
+        self.announcements = announcements
 
     def run(self, now: dt.datetime) -> None:
         self.validate_semester()
@@ -102,6 +105,55 @@ class AutopostService:
                     replacements_by_group.get(name, []),
                     legacy_fingerprint,
                     footer_changed=footer_changed,
+                )
+
+    def run_announcements(self, *, send: bool = True) -> None:
+        if self.announcements is None:
+            return
+        announcement = self.announcements.fetch()
+        self.storage.set_announcement(announcement)
+        if not send or announcement is None:
+            return
+        bindings = self.storage.autopost_bindings()
+        if not bindings:
+            return
+        message = format_announcement(announcement, html_format=True)
+        fingerprint = announcement.fingerprint
+        for binding in bindings:
+            chat_id = int(binding["chat_id"])
+            thread_id = int(binding["thread_id"])
+            if fingerprint == self.storage.announcement_fingerprint(chat_id, thread_id):
+                if binding["autopost_failures"] or binding["autopost_last_error"]:
+                    self.storage.record_autopost_success(chat_id, thread_id)
+                continue
+            try:
+                self.sender.send_message(
+                    chat_id,
+                    message,
+                    thread_id or None,
+                    priority=10,
+                )
+                self.storage.mark_announcement_sent(chat_id, thread_id, fingerprint)
+                if binding["autopost_failures"] or binding["autopost_last_error"]:
+                    self.storage.record_autopost_success(chat_id, thread_id)
+                logger.info(
+                    "Announcement autopost sent chat_id=%s thread_id=%s",
+                    chat_id,
+                    thread_id,
+                )
+            except Exception as error:  # noqa: BLE001 - Exception text may contain a Telegram payload.
+                disabled = False
+                if isinstance(error, TelegramAPIError) and error.delivery_unavailable:
+                    disabled = self.storage.record_autopost_failure(
+                        chat_id, thread_id, str(error)
+                    )
+                logger.error(
+                    "Announcement autopost failed chat_id=%s thread_id=%s disabled=%s error_type=%s traceback=%s",
+                    chat_id,
+                    thread_id,
+                    disabled,
+                    type(error).__name__,
+                    safe_traceback(error.__traceback__),
                 )
 
     def _send_binding(
